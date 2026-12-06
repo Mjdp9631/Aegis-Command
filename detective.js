@@ -266,7 +266,42 @@ function executionAccount(execution) {
 }
 
 function executionAccountName(execution) {
-  return executionAccount(execution)?.account_name || "Unknown account";
+  return accountDisplayLabel(executionAccount(execution));
+}
+
+function accountNumberSuffix(account) {
+  const number = String(account?.firm_account_number || "").trim();
+  return number ? `#${number.slice(-4)}` : "";
+}
+
+function accountDisplayLabel(account, { includePhase = true } = {}) {
+  if (!account) return "Unknown account";
+  const label = String(account.account_alias || account.account_name || "Account").trim();
+  const suffix = accountNumberSuffix(account);
+  const phase = includePhase && account.account_type === "Prop Firm" && account.prop_phase
+    ? ` · ${account.prop_phase[0].toUpperCase()}${account.prop_phase.slice(1)}`
+    : "";
+  return `${label}${suffix ? ` · ${suffix}` : ""}${phase}`;
+}
+
+function decorateAccountIdentityLabels() {
+  document.querySelectorAll(".group-account-row [data-account-move]").forEach((control) => {
+    const account = accountBalances.find((item) => String(item.id) === String(control.dataset.accountMove));
+    const row = control.closest(".group-account-row");
+    const label = row?.firstElementChild;
+    if (account && label?.tagName === "SPAN") label.textContent = `${accountDisplayLabel(account)}${account.is_primary ? " · PRIMARY" : ""}`;
+  });
+  document.querySelectorAll("[data-trade-execution-account]").forEach((select) => {
+    Array.from(select.options).forEach((option) => {
+      const account = accountBalances.find((item) => String(item.id) === String(option.value));
+      if (account) option.textContent = `${accountDisplayLabel(account)}${isPastAccount(account) ? " · Past" : ""}`;
+    });
+  });
+  document.querySelectorAll("[data-trade-execution-picker-account]").forEach((input) => {
+    const account = accountBalances.find((item) => String(item.id) === String(input.dataset.tradeExecutionPickerAccount));
+    const textNode = Array.from(input.parentNode?.childNodes || []).find((node) => node.nodeType === Node.TEXT_NODE);
+    if (account && textNode) textNode.nodeValue = ` ${accountDisplayLabel(account)} `;
+  });
 }
 
 function tradeAccountLabel(trade) {
@@ -393,6 +428,7 @@ function renderTradeExecutionRows(rows = []) {
   const host = $("#detective-account-execution-rows");
   if (!host) return;
   host.innerHTML = (rows.length ? rows : [{}]).map(executionRowMarkup).join("");
+  decorateAccountIdentityLabels();
   syncExecutionEstimate();
 }
 
@@ -636,6 +672,7 @@ function accountAvailableProfit(account) {
 
 function isActiveFundedPropAccount(account) {
   if ((account.account_type || "Live") !== "Prop Firm") return false;
+  if (account.prop_phase) return account.prop_phase === "funded";
   const membership = currentMembership(account.id);
   const group = membership ? accountGroups.find((item) => item.id === membership.group_id) : null;
   return Boolean(group && normalizedPropStatus(group.prop_status) === "funded");
@@ -673,6 +710,19 @@ function renderAccountAdminControls() {
     groupField.innerHTML = 'Group <select id="account-balance-group"><option value="">No group</option></select>';
     accountForm.insertBefore(groupField, accountForm.querySelector(".account-primary") || accountForm.querySelector("button"));
   }
+  if (!$("#account-alias")) {
+    const identityFields = document.createElement("div");
+    identityFields.id = "account-identity-fields";
+    identityFields.className = "account-identity-fields";
+    identityFields.innerHTML = '<label>Short label <span class="field-optional">optional</span><input id="account-alias" maxlength="48" placeholder="e.g. Blue" /></label><label>Firm account number <span class="field-optional">optional</span><input id="account-firm-number" maxlength="120" placeholder="Used for the #1234 suffix" /></label>';
+    accountForm.insertBefore(identityFields, accountForm.querySelector(".account-primary") || accountForm.querySelector("button"));
+  }
+  if (!$("#account-phase-wrap")) {
+    const phaseField = document.createElement("label");
+    phaseField.id = "account-phase-wrap";
+    phaseField.innerHTML = 'Trading phase <select id="account-phase"><option value="pending">Pending</option><option value="challenge">Challenge</option><option value="funded">Funded</option></select>';
+    accountForm.insertBefore(phaseField, accountForm.querySelector(".account-primary") || accountForm.querySelector("button"));
+  }
   if (!$("#account-status-wrap")) {
     const statusField = document.createElement("label");
     statusField.id = "account-status-wrap";
@@ -698,7 +748,16 @@ function renderAccountAdminControls() {
   host.querySelector("#account-group-type").onchange = syncGroupSplitVisibility;
   syncGroupOptionsForAccountType();
   syncAccountStatusVisibility();
+  syncAccountIdentityVisibility();
   syncGroupSplitVisibility();
+}
+
+function syncAccountIdentityVisibility() {
+  const isProp = $("#account-balance-type")?.value === "Prop Firm";
+  const phaseWrap = $("#account-phase-wrap");
+  const phase = $("#account-phase");
+  if (phaseWrap) phaseWrap.hidden = !isProp;
+  if (phase) phase.disabled = !isProp;
 }
 
 function syncDepositVisibility() {
@@ -735,6 +794,7 @@ function syncGroupOptionsForAccountType() {
   if ([...select.options].some((option) => option.value === selected)) select.value = selected;
   syncDepositVisibility();
   syncAccountStatusVisibility();
+  syncAccountIdentityVisibility();
 }
 
 function tradeNumberFor(tradeId) {
@@ -1198,7 +1258,7 @@ function tradeCashAllocation(grossValue, feeValue, swapValue) {
 }
 
 function formTradeAllocations(form, groupId) {
-  const grossInputs = [...form.querySelectorAll(`[data-group-trade-gross="${groupId}"]`)];
+  const grossInputs = [...form.querySelectorAll(`[data-group-trade-gross="${groupId}"]`)].filter((input) => !input.disabled);
   const allocations = grossInputs.map((grossInput) => {
     const accountId = grossInput.dataset.accountId;
     const feeInput = form.querySelector(`[data-group-trade-fee="${groupId}"][data-account-id="${accountId}"]`);
@@ -1207,6 +1267,32 @@ function formTradeAllocations(form, groupId) {
     return values && { accountId, ...values };
   });
   return allocations.length && allocations.every(Boolean) ? allocations : null;
+}
+
+function decorateSelectiveGroupTradeInputs(form) {
+  form.querySelectorAll("[data-trade-cost-allocation]").forEach((card) => {
+    if (card.querySelector("[data-group-trade-participant]")) return;
+    const gross = card.querySelector("[data-group-trade-gross]");
+    const accountId = gross?.dataset.accountId;
+    if (!accountId) return;
+    const account = accountBalances.find((item) => String(item.id) === String(accountId));
+    const toggle = document.createElement("label");
+    toggle.className = "group-trade-participant";
+    toggle.innerHTML = `<input type="checkbox" data-group-trade-participant="${escapeHtml(accountId)}" /> Took this setup${account ? ` · ${escapeHtml(accountDisplayLabel(account))}` : ""}`;
+    card.prepend(toggle);
+    const inputs = [...card.querySelectorAll("input")].filter((input) => input !== toggle.querySelector("input"));
+    const setParticipation = (participates) => {
+      card.classList.toggle("is-not-participating", !participates);
+      inputs.forEach((input) => {
+        input.disabled = !participates;
+        input.required = participates;
+      });
+      if (!participates) inputs.forEach((input) => { if (input !== gross) input.value = "0"; else input.value = ""; });
+      refreshGroupTradeNetPreviews(form);
+    };
+    toggle.querySelector("input").addEventListener("change", (event) => setParticipation(event.target.checked));
+    setParticipation(false);
+  });
 }
 
 function refreshGroupTradeNetPreviews(form) {
@@ -1245,6 +1331,7 @@ function decorateGroupAllocationForms() {
     form.innerHTML = `<label>Attach journal trade <select data-group-trade-select="${group.id}"><option value="">Choose a closed trade</option>${options}</select></label>${groupAllocationInputs(group.id, "trade")}<button class="primary compact" type="submit">Add trade allocations</button>`;
     const select = form.querySelector(`[data-group-trade-select="${group.id}"]`);
     if ([...select.options].some((option) => option.value === selected)) select.value = selected;
+    decorateSelectiveGroupTradeInputs(form);
     refreshGroupTradeNetPreviews(form);
   });
   document.querySelectorAll("[data-group-withdrawal-form]").forEach((form) => {
@@ -1325,6 +1412,7 @@ function renderGroupedAccountBalances() {
   setTimeout(decorateGroupAdminControls, 0);
   setTimeout(decorateAccountTradeLinkControls, 0);
   setTimeout(renderPastAccounts, 0);
+  setTimeout(decorateAccountIdentityLabels, 0);
   const groups = accountGroups.map((group) => {
     const members = accountGroupAccounts(group.id);
     const total = members.reduce((sum, account) => sum + calculatedBalance(account), 0);
@@ -1422,9 +1510,12 @@ async function saveAccountWithGroup(event) {
   if (!sessionData.session) return alert("Please sign in before saving an account.");
   const userId = sessionData.session.user.id;
   const accountName = $("#account-balance-name").value.trim();
+  const accountAlias = $("#account-alias")?.value.trim() || null;
+  const firmAccountNumber = $("#account-firm-number")?.value.trim() || null;
   const startingBalance = numberOrNull($("#account-starting-balance").value);
   const accountType = $("#account-balance-type")?.value || "Live";
   const groupId = $("#account-balance-group")?.value || "";
+  const propPhase = accountType === "Prop Firm" ? $("#account-phase")?.value || "pending" : null;
   const selectedAccountStatus = editingAccountId && accountType === "Prop Firm" ? $("#account-status")?.value || "active" : "active";
   const breached = Boolean(editingAccountId && accountType === "Prop Firm" && $("#account-breached")?.checked);
   const primary = selectedAccountStatus !== "failed" && !breached && $("#account-primary").checked;
@@ -1440,7 +1531,16 @@ async function saveAccountWithGroup(event) {
     current = null;
   }
   if (primary) await supabase.from("account_balances").update({ is_primary: false }).eq("user_id", userId);
-  const accountPayload = { user_id: userId, account_name: accountName, starting_balance: startingBalance, account_type: accountType, is_primary: primary };
+  const accountPayload = {
+    user_id: userId,
+    account_name: accountName,
+    account_alias: accountAlias,
+    firm_account_number: firmAccountNumber,
+    prop_phase: propPhase,
+    starting_balance: startingBalance,
+    account_type: accountType,
+    is_primary: primary
+  };
   if (editingAccountId && accountType === "Prop Firm") {
     accountPayload.account_status = selectedAccountStatus;
     if (selectedAccountStatus !== (existingAccount?.account_status === "failed" ? "failed" : "active")) accountPayload.account_status_changed_at = new Date().toISOString();
@@ -1464,6 +1564,9 @@ async function saveAccountWithGroup(event) {
   }
   event.target.reset();
   editingAccountId = null;
+  $("#account-alias").value = "";
+  $("#account-firm-number").value = "";
+  $("#account-phase").value = "pending";
   $("#account-deposit-amount").value = "";
   syncDepositVisibility();
   event.target.querySelector("button[type=submit]").textContent = "Save account";
@@ -1471,6 +1574,7 @@ async function saveAccountWithGroup(event) {
   syncGroupOptionsForAccountType();
   $("#account-balance-group").value = "";
   syncAccountStatusVisibility();
+  syncAccountIdentityVisibility();
   await loadAccountLedger();
   window.dispatchEvent(new CustomEvent("aegis:accounts-changed"));
 }
@@ -1552,6 +1656,8 @@ function editAccount(accountId) {
   if (!account) return;
   editingAccountId = accountId;
   $("#account-balance-name").value = account.account_name;
+  $("#account-alias").value = account.account_alias || "";
+  $("#account-firm-number").value = account.firm_account_number || "";
   $("#account-starting-balance").value = account.starting_balance;
   $("#account-balance-type").value = account.account_type || "Live";
   syncGroupOptionsForAccountType();
@@ -1560,6 +1666,8 @@ function editAccount(accountId) {
   $("#account-deposit-amount").value = "";
   syncDepositVisibility();
   syncAccountStatusVisibility();
+  $("#account-phase").value = account.prop_phase || "pending";
+  syncAccountIdentityVisibility();
   $("#account-balance-form button[type=submit]").textContent = "Update account";
   $("#account-balance-name").focus();
 }

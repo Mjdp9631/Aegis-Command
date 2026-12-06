@@ -1,0 +1,6 @@
+.account-identity-fields{display:contents}
+.account-identity-fields label{display:grid;gap:7px}
+.group-trade-participant{display:flex!important;align-items:center;gap:7px;color:#d7eaff!important;font:800 9px "Space Mono",ui-monospace,monospace!important;letter-spacing:.04em!important}
+.group-trade-participant input{width:auto!important;accent-color:var(--amber)}
+.trade-cost-allocation.is-not-participating{opacity:.5;border-style:dashed}
+.trade-cost-allocation.is-not-participating>div,.trade-cost-allocation.is-not-participating>small{display:none}
