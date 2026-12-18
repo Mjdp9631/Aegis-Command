@@ -1,13 +1,16 @@
 // Evaluation-only model. No broker, account, or journal writes are made.
-export function simulateEvaluation(rules, risk, rr, winRate, paths = 3000, random = Math.random) {
+export function simulateEvaluation(rules, risk, rr, winRate, paths = 3000, random = Math.random, capture = 0) {
   let passed = 0, failed = 0, unfinished = 0;
+  const samples = [];
   for (let p = 0; p < paths; p++) {
     let balance = 0, peak = 0, state = "unfinished";
+    const line = [0];
     for (let day = 1; day <= rules.days && state === "unfinished"; day++) {
       let daily = 0;
       for (let t = 0; t < rules.tradesPerDay; t++) {
         const result = (random() < winRate ? risk * rr : -risk) - rules.cost;
         balance += result; daily += result;
+        if (p < capture) line.push(balance);
         const floor = (rules.trailing === "static" ? 0 : peak) - rules.drawdown;
         if (balance <= floor) { state = "failed"; break; }
         if (balance >= rules.target && day >= rules.minDays) { state = "passed"; break; }
@@ -16,9 +19,10 @@ export function simulateEvaluation(rules, risk, rr, winRate, paths = 3000, rando
       }
       if (rules.trailing === "eod") peak = Math.max(peak, balance);
     }
+    if (p < capture) samples.push({ line, state });
     if (state === "passed") passed++; else if (state === "failed") failed++; else unfinished++;
   }
-  return { passed, failed, unfinished, paths };
+  return { passed, failed, unfinished, paths, samples };
 }
 
 export function mountPropEvaluation(getData) {
@@ -76,6 +80,14 @@ export function mountPropEvaluation(getData) {
     out.replaceChildren();
     const note = document.createElement("p"); note.textContent = `Sorted by simulated chance of passing within ${rules.days} days. Five copied accounts have the same modeled pass/fail outcome; total evaluation fees are $${(5 * val("fee")).toFixed(2)}. Run-to-run sampling varies.`; out.append(note);
     const list = document.createElement("ol"); results.slice(0,10).forEach(row => { const li = document.createElement("li"); li.textContent = `$${row.risk.toFixed(2)} risk · ${row.rr}R · ${row.pct}% assumed win rate: pass ${(row.passed/row.paths*100).toFixed(1)}%, fail ${(row.failed/row.paths*100).toFixed(1)}%, unfinished ${(row.unfinished/row.paths*100).toFixed(1)}%`; list.append(li); }); out.append(list);
+    const best = results[0], chart = simulateEvaluation(rules, best.risk, best.rr, best.pct / 100, 20, Math.random, 20);
+    const heading = document.createElement("p"); heading.textContent = `20 illustrative paths for $${best.risk.toFixed(2)} risk / ${best.rr}R at ${best.pct}% assumed wins. Each line is a possible shared outcome for the five copied accounts; the percentages above use 3,000 separate simulations.`; out.append(heading);
+    const values = chart.samples.flatMap(s => s.line).concat([rules.target, -rules.drawdown, 0]);
+    const low = Math.min(...values), high = Math.max(...values), range = Math.max(1, high-low), width = 720, height = 220;
+    const y = value => 10 + (high-value)/range*(height-20);
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("viewBox", `0 0 ${width} ${height}`); svg.setAttribute("role", "img"); svg.setAttribute("aria-label", "Illustrative simulated account paths; green reached the target, red breached a limit, gray remained unfinished."); svg.style.cssText = "width:100%;max-width:720px;background:#071522;border:1px solid #36536f";
+    for (const [value,color] of [[rules.target,"#74d9a8"],[0,"#8195a9"]]) { const line=document.createElementNS(svg.namespaceURI,"line"); line.setAttribute("x1","0"); line.setAttribute("x2",String(width)); line.setAttribute("y1",String(y(value))); line.setAttribute("y2",String(y(value))); line.setAttribute("stroke",color); line.setAttribute("stroke-dasharray","5 5"); svg.append(line); }
+    chart.samples.forEach(sample => { const line=document.createElementNS(svg.namespaceURI,"polyline"); line.setAttribute("points",sample.line.map((v,i)=>`${i/(rules.days*rules.tradesPerDay)*width},${y(v)}`).join(" ")); line.setAttribute("fill","none"); line.setAttribute("stroke",sample.state === "passed" ? "#74d9a8" : sample.state === "failed" ? "#ff8d81" : "#aabbd0"); line.setAttribute("stroke-opacity",".65"); line.setAttribute("stroke-width","1.5"); svg.append(line); }); out.append(svg);
   });
   refresh();
 }
