@@ -8,6 +8,10 @@ const supabase = config.supabaseUrl && config.supabaseAnonKey
 let activeProtocol = null;
 let activeUserId = null;
 let activeRecommendations = [];
+// The data guard intentionally preserves a recent snapshot after writes to
+// prevent reload storms. Remember a successful acknowledgment locally so its
+// pre-write "open" snapshot cannot relock the user before that cache expires.
+const acknowledgedProtocols = new Map();
 
 function dayKey(date = new Date()) {
   const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(date);
@@ -215,6 +219,20 @@ function hasHandledOccurrence(protocols, breach, ignoreId = null) {
     && isSameBreachOccurrence(protocol, breach));
 }
 
+function hasCorrectionInProgress(protocols, operations, breach, ignoreId = null) {
+  if (!breach || breach.trigger_type !== "weekly_execution") return false;
+  const operationsById = new Map((operations || []).map((operation) => [String(operation.id), operation]));
+  return (protocols || []).some((protocol) => {
+    if (String(protocol.id) === String(ignoreId || "")) return false;
+    if (!isHandledProtocol(protocol) || protocol.trigger_type !== breach.trigger_type) return false;
+    // An acknowledged correction remains the active response until its
+    // assigned operation is complete. Do not create a new weekly re-entry
+    // screen just because the rolling score crossed another Monday.
+    const correction = operationsById.get(String(protocol.make_up_operation_id || ""));
+    return !correction || !isComplete(correction);
+  });
+}
+
 function ensureGate() {
   let gate = document.querySelector("#aegis-accountability-gate");
   if (gate) return gate;
@@ -258,13 +276,12 @@ function showProtocol(protocol) {
   gate.querySelector("[data-accountability-title]").textContent = `${String(protocol.trigger_type || "accountability").replace(/_/g, " ").toUpperCase()} DETECTED`;
   gate.querySelector("[data-accountability-summary]").textContent = protocol.summary || "A correction protocol is required.";
   renderRecommendations(gate, protocol);
-  document.body.classList.remove("accountability-pending");
   document.body.classList.add("accountability-locked");
 }
 
 function unlock() {
   activeProtocol = null;
-  document.body.classList.remove("accountability-pending", "accountability-locked");
+  document.body.classList.remove("accountability-locked");
   window.dispatchEvent(new CustomEvent("aegis:accountability-ready", { detail: { unlocked: true } }));
 }
 
@@ -304,18 +321,20 @@ async function submitCorrection(event) {
     return message(operationError?.message || "The make-up operation could not be created. Nothing has been unlocked.");
   }
   message("Recording the correction…");
-  const { error } = await supabase.from("accountability_protocols").update({
+  const protocol = activeProtocol;
+  const { data: savedProtocol, error } = await supabase.from("accountability_protocols").update({
     status: "acknowledged",
     reason,
     make_up_task: makeUpTask,
     make_up_operation_id: operation.id,
     acknowledged_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
-  }).eq("id", activeProtocol.id).eq("user_id", activeUserId).eq("status", "open");
-  if (error) {
+  }).eq("id", protocol.id).eq("user_id", activeUserId).eq("status", "open").select("id").maybeSingle();
+  if (error || !savedProtocol) {
     submit.disabled = false;
-    return message(`The correction record could not be saved. The new operation remains queued: ${error.message}`);
+    return message(`The correction record could not be confirmed. The new operation remains queued: ${error?.message || "The protocol was already changed. Refresh and try again if needed."}`);
   }
+  acknowledgedProtocols.set(String(protocol.id), { ...protocol, status: "acknowledged", make_up_operation_id: operation.id });
   window.dispatchEvent(new CustomEvent("aegis:operations-changed", { detail: { source: "accountability-gate" } }));
   window.dispatchEvent(new Event("aegis:data-changed"));
   unlock();
@@ -328,10 +347,16 @@ async function loadGate(session) {
     unlock();
     return;
   }
-  document.body.classList.add("accountability-pending");
+  // Keep the Command Center visible while the entry check is loading. The
+  // gate becomes blocking only after an actual open protocol is confirmed;
+  // otherwise every ordinary page refresh briefly impersonates a re-entry
+  // requirement with the placeholder copy.
   const load = async () => Promise.all([
-    supabase.from("accountability_protocols").select("id,severity,trigger_type,trigger_date,execution_rate,summary,status").eq("user_id", activeUserId).eq("status", "open").order("created_at", { ascending: false }).limit(1).maybeSingle(),
-    supabase.from("accountability_protocols").select("id,trigger_type,trigger_date,status").eq("user_id", activeUserId).gte("trigger_date", shiftDay(dayKey(), -8)).order("created_at", { ascending: false }).limit(30),
+    // Do not use maybeSingle here. An old client or a second browser tab can
+    // leave duplicate open rows; resolve them as one breach occurrence rather
+    // than making a later acknowledgment reopen a sibling row.
+    supabase.from("accountability_protocols").select("id,severity,trigger_type,trigger_date,execution_rate,summary,status").eq("user_id", activeUserId).eq("status", "open").order("created_at", { ascending: false }).limit(30),
+    supabase.from("accountability_protocols").select("id,trigger_type,trigger_date,status,make_up_operation_id").eq("user_id", activeUserId).gte("trigger_date", shiftDay(dayKey(), -30)).order("created_at", { ascending: false }).limit(30),
     supabase.from("operations").select("id,title,brief,category,metric_key,scheduled_date,scheduled_end_date,operation_date,schedule_mode,is_daily,completed,completed_on,status,created_at").eq("user_id", activeUserId).or(`scheduled_date.gte.${shiftDay(dayKey(), -10)},schedule_mode.in.(daily,weekly,recurring)`).limit(250),
     supabase.from("operation_occurrences").select("id,operation_id,occurrence_date,completed,completed_on,status").eq("user_id", activeUserId).gte("occurrence_date", shiftDay(dayKey(), -10)).lt("occurrence_date", dayKey()),
     supabase.from("xp_campaigns").select("started_at").eq("user_id", activeUserId).maybeSingle(),
@@ -346,22 +371,30 @@ async function loadGate(session) {
     unlock();
     return;
   }
-  const history = protocolHistoryResult.data || [];
-  if (protocolResult.data) {
-    if (hasHandledOccurrence(history, protocolResult.data, protocolResult.data.id)) return unlock();
-    return showProtocol(protocolResult.data);
+  // Merge confirmed writes into cached history so a pre-write snapshot cannot
+  // create another protocol for the same breach after acceptance.
+  const history = [...(protocolHistoryResult.data || []).filter((row) => !acknowledgedProtocols.has(String(row.id))), ...acknowledgedProtocols.values()];
+  const operations = operationsResult.data || [];
+  const openProtocols = Array.isArray(protocolResult.data) ? protocolResult.data : [];
+  const actionableProtocol = openProtocols.find((protocol) => {
+    if (acknowledgedProtocols.has(String(protocol.id))) return false;
+    if (hasHandledOccurrence(history, protocol, protocol.id)) return false;
+    return !hasCorrectionInProgress(history, operations, protocol, protocol.id);
+  });
+  if (actionableProtocol) {
+    return showProtocol(actionableProtocol);
   }
   if (operationsResult.error || occurrencesResult.error || campaignResult.error) {
     console.warn("Accountability evaluation deferred until the activity snapshot is available", operationsResult.error?.message || occurrencesResult.error?.message || campaignResult.error?.message);
     unlock();
     return;
   }
-  const operations = operationsResult.data || [];
   const occurrences = occurrencesResult.data || [];
   const breach = inactivityProtocol(operations, occurrences, campaignResult.data)
     || evaluateExecution(operations, occurrences);
   if (!breach) return unlock();
   if (hasHandledOccurrence(history, breach)) return unlock();
+  if (hasCorrectionInProgress(history, operations, breach)) return unlock();
   const { data: created, error } = await supabase.from("accountability_protocols").insert({ ...breach, user_id: activeUserId }).select("id,severity,trigger_type,trigger_date,execution_rate,summary,status").single();
   if (error) {
     console.warn("Could not create accountability protocol", error.message);
@@ -376,7 +409,8 @@ function handleAuth(event) {
   if (!session) {
     activeProtocol = null;
     activeUserId = null;
-    document.body.classList.remove("accountability-pending", "accountability-locked");
+    acknowledgedProtocols.clear();
+    document.body.classList.remove("accountability-locked");
     return;
   }
   void loadGate(session);
