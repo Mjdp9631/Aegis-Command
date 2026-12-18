@@ -48,8 +48,10 @@ export function mountPropEvaluation(getData) {
   <label>Risk from ($) <input name="riskMin" type="number" min="1" required></label>
   <label>Risk to ($) <input name="riskMax" type="number" min="1" required></label>
   <label>Risk step ($) <input name="riskStep" type="number" min="1" required></label></div>
-  <label>Reward target : assumed win rate (%), one per line<textarea name="rates" rows="4" placeholder="1:50&#10;1.5:45&#10;2:40" required></textarea></label>
-  <p>Example: 1.5:45 means 1.5R reward and 45% wins. Provide an estimate for each target; historical win rate alone does not prove it applies to a different target.</p>
+  <label>One assumed win rate for an initial comparison (%) <input name="sharedRate" type="number" min="0" max="100" step="0.1" placeholder="Enter your assumed win rate"></label>
+  <button type="button" class="secondary compact" data-fill-rates>Apply this rate to standard targets</button>
+  <label>Reward target : assumed win rate (%), one per line<textarea name="rates" rows="5" placeholder="1:50&#10;1.5:45&#10;2:40" required></textarea></label>
+  <p>For example, 1.5:45 means a 1:1.5 reward-to-risk target and a 45% win rate. 2:3 has the same 1.5R ratio. Applying one win rate to every target is a hypothetical comparison: a higher target may be reached less often. Replace the assumptions with target-specific evidence when available.</p>
   <button type="button" class="primary compact" data-run>Simulate evaluation</button><div data-results role="status"></div>
   <p>Model limits: independent trades, fixed risk and reward, no partial exits, slippage, intratrade drawdown, trailing caps, consistency rules, news restrictions or payout rules. Daily loss is a breach, not a stop-trading rule. Results are estimates for passing an evaluation, not expected payout or a firm recommendation. Unfinished paths are shown separately.</p>`;
   host.append(box);
@@ -65,6 +67,13 @@ export function mountPropEvaluation(getData) {
     box.querySelector("[data-journal-summary]").textContent = data.decisive ? `Journal reference: ${data.wins}/${data.decisive} decisive closed trades won (${(100 * data.wins / data.decisive).toFixed(1)}%). This pooled rate is not a target-specific estimate.` : "Journal reference: no decisive closed trades available yet.";
   }
   box.querySelector('[name="account"]').addEventListener("focus", refresh);
+  box.querySelector("[data-fill-rates]").addEventListener("click", () => {
+    const field = box.querySelector('[name="sharedRate"]');
+    if (field.value === "" || !field.reportValidity()) { field.focus(); return; }
+    const rates = box.querySelector('[name="rates"]');
+    rates.value = [0.5, 1, 1.5, 2, 2.5, 3].map(rr => `${rr}:${field.value}`).join("\n");
+    rates.dispatchEvent(new Event("input", { bubbles: true }));
+  });
   box.querySelector("[data-run]").addEventListener("click", () => {
     const out = box.querySelector("[data-results]");
     const get = name => box.querySelector(`[name="${name}"]`);
@@ -79,7 +88,7 @@ export function mountPropEvaluation(getData) {
     for (const [rr, pct] of rates) for (let risk = min; risk <= max + 1e-8; risk += step) results.push({risk, rr, pct, ...simulateEvaluation(rules, risk, rr, pct / 100)});
     results.sort((a,b) => b.passed - a.passed || a.failed - b.failed);
     out.replaceChildren();
-    const note = document.createElement("p"); note.textContent = `Sorted by simulated chance of passing within ${rules.days} days. Five copied accounts have the same modeled pass/fail outcome; total evaluation fees are $${(5 * val("fee")).toFixed(2)}. Run-to-run sampling varies.`; out.append(note);
+    const note = document.createElement("p"); note.textContent = `Sorted by simulated chance of passing within ${rules.days} days. The top line is the best result only among the inputs tested, not a proven real-world optimum. Five copied accounts have the same modeled pass/fail outcome; total evaluation fees are $${(5 * val("fee")).toFixed(2)}. Run-to-run sampling varies.`; out.append(note);
     const list = document.createElement("ol"); results.slice(0,10).forEach(row => { const li = document.createElement("li"); li.textContent = `$${row.risk.toFixed(2)} risk · ${row.rr}R · ${row.pct}% assumed win rate: pass ${(row.passed/row.paths*100).toFixed(1)}%, fail ${(row.failed/row.paths*100).toFixed(1)}%, unfinished ${(row.unfinished/row.paths*100).toFixed(1)}%`; list.append(li); }); out.append(list);
     const best = results[0], chart = simulateEvaluation(rules, best.risk, best.rr, best.pct / 100, 20, Math.random, 20);
     const heading = document.createElement("p"); heading.textContent = `20 illustrative paths for $${best.risk.toFixed(2)} risk / ${best.rr}R at ${best.pct}% assumed wins. Each line is a possible shared outcome for the five copied accounts; the percentages above use 3,000 separate simulations.`; out.append(heading);

@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { mountPropEvaluation } from "./prop-eval-simulator.js?v=1";
+import { mountPropEvaluation } from "./prop-eval-simulator.js?v=2";
 
 const config = window.AEGIS_CONFIG || {};
 const ready = config.supabaseUrl && config.supabaseAnonKey;
