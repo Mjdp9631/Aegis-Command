@@ -87,6 +87,37 @@ let existingMissionTitles = new Set();
 let phaseSyncChannel = null;
 let phaseLoadInFlight = null;
 
+// A private, browser-local planning aid alongside the existing phase roadmap.
+// It never creates missions or sends messages on the user's behalf.
+function mountCampaignCheckIn() {
+  const phase = $("#phase-protocol");
+  if (!phase || document.querySelector("#campaign-check-in")) return;
+  const panel = document.createElement("section");
+  panel.id = "campaign-check-in";
+  panel.className = "panel";
+  panel.style.cssText = "margin-top:16px;padding:20px;display:grid;gap:12px";
+  panel.innerHTML = `<div><p class="eyebrow amber">FIVE-YEAR PLAN / WEEKLY CHECK-IN</p><h3>Make the next 90 days count.</h3><p class="body-copy">Trading can remain your primary skill. Protect the foundations that give you time to learn: essentials, recovery, honest records, and people you trust.</p></div>
+    <label>One outcome for the next 90 days<textarea data-campaign-field="outcome" rows="2" placeholder="Choose an outcome within your influence, such as a documented and reviewed process."></textarea></label>
+    <label>Small weekly actions<textarea data-campaign-field="actions" rows="2" placeholder="What can you repeat each week? Include the four pillars and your trading process."></textarea></label>
+    <label>Protect the base<textarea data-campaign-field="base" rows="2" placeholder="How will you cover essentials and keep that money separate from trading? What signals mean you pause?"></textarea></label>
+    <label>Accountability check-in<textarea data-campaign-field="person" rows="2" placeholder="Who will you check in with and when? Make the invitation yourself when ready."></textarea></label>
+    <label>This week's honest review<textarea data-campaign-field="review" rows="4" placeholder="What did I promise? What happened? What got in the way? What is one adjustment for next week?"></textarea></label>
+    <p class="body-copy">A missed day needs no catch-up. Return to the next small action. Your answers are saved only in this browser on this device and are not synced or sent to anyone.</p><p data-campaign-save role="status"></p>`;
+  phase.after(panel);
+  const key = "aegis-campaign-check-in-v1";
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(key) || "{}"); } catch { saved = {}; }
+  panel.querySelectorAll("[data-campaign-field]").forEach((field) => {
+    field.style.cssText = "display:block;width:100%;box-sizing:border-box;margin-top:6px;padding:10px;background:#06101d;color:#eff7ff;border:1px solid #36536f;border-radius:5px;font:inherit";
+    field.value = typeof saved[field.dataset.campaignField] === "string" ? saved[field.dataset.campaignField] : "";
+    field.addEventListener("input", () => {
+      saved[field.dataset.campaignField] = field.value;
+      try { localStorage.setItem(key, JSON.stringify(saved)); panel.querySelector("[data-campaign-save]").textContent = "Saved on this device."; }
+      catch { panel.querySelector("[data-campaign-save]").textContent = "Could not save in this browser. Copy your notes before leaving."; }
+    });
+  });
+}
+
 function currentLevels() {
   try { return JSON.parse(localStorage.getItem("aegis-character-levels") || "{}"); }
   catch { return {}; }
@@ -113,6 +144,7 @@ function dispatchPhase() {
 function render() {
   const target = $("#phase-protocol");
   if (!target) return;
+  mountCampaignCheckIn();
   const active = phases[currentPhase];
   const next = phases[currentPhase + 1];
   const mandate = $("#phase-mandate");
