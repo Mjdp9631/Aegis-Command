@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { mountPropEvaluation } from "./prop-eval-simulator.js?v=1";
 
 const config = window.AEGIS_CONFIG || {};
 const ready = config.supabaseUrl && config.supabaseAnonKey;
@@ -2036,6 +2037,10 @@ function applyFilters() {
   const trades = filteredTrades();
   renderMetrics(trades);
   renderTrades(trades);
+  mountPropEvaluation(() => {
+    const outcomes = loadedTrades.filter(t => !isPracticeTrade(t)).map(resolvedOutcome).filter(o => o === "Win" || o === "Loss");
+    return { accounts: accountBalances, wins: outcomes.filter(o => o === "Win").length, decisive: outcomes.length };
+  });
   const count = $("#filter-result-count");
   if (count) count.textContent = `${trades.length} matching trade${trades.length === 1 ? "" : "s"} · ${includePracticeTradesInAnalysis ? "live + practice analysis" : "live analysis"}`;
 }
