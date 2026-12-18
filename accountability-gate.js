@@ -220,14 +220,14 @@ function hasHandledOccurrence(protocols, breach, ignoreId = null) {
 }
 
 function hasCorrectionInProgress(protocols, operations, breach, ignoreId = null) {
-  if (!breach || breach.trigger_type !== "weekly_execution") return false;
+  if (!breach) return false;
   const operationsById = new Map((operations || []).map((operation) => [String(operation.id), operation]));
   return (protocols || []).some((protocol) => {
     if (String(protocol.id) === String(ignoreId || "")) return false;
-    if (!isHandledProtocol(protocol) || protocol.trigger_type !== breach.trigger_type) return false;
+    if (!isHandledProtocol(protocol)) return false;
     // An acknowledged correction remains the active response until its
-    // assigned operation is complete. Do not create a new weekly re-entry
-    // screen just because the rolling score crossed another Monday.
+    // assigned operation is complete. A different trigger must not lock the
+    // user out before they can complete that correction either.
     const correction = operationsById.get(String(protocol.make_up_operation_id || ""));
     return !correction || !isComplete(correction);
   });
