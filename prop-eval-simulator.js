@@ -74,6 +74,7 @@ export function mountPropEvaluation(getData) {
     const min = val("riskMin"), max = val("riskMax"), step = val("riskStep");
     const rates = get("rates").value.trim().split(/\n/).map(line => line.trim().split(":").map(Number));
     if (!min || !step || max < min || (max-min)/step > 40 || rules.minDays > rules.days || rates.length > 12 || rates.some(v => v.length !== 2 || !Number.isFinite(v[0]) || v[0] <= 0 || !Number.isFinite(v[1]) || v[1] < 0 || v[1] > 100)) { out.textContent = "Check the risk range, days and target:win-rate entries (up to 41 risks and 12 targets)."; return; }
+    if ((Math.floor((max-min)/step)+1) * rates.length * 3000 * rules.days * rules.tradesPerDay > 12000000) { out.textContent = "This grid is too large for the browser. Narrow the risk range, increase the step, or reduce the targets, days or trades per day."; return; }
     const results = [];
     for (const [rr, pct] of rates) for (let risk = min; risk <= max + 1e-8; risk += step) results.push({risk, rr, pct, ...simulateEvaluation(rules, risk, rr, pct / 100)});
     results.sort((a,b) => b.passed - a.passed || a.failed - b.failed);
