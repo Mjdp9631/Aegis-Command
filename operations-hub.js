@@ -150,10 +150,22 @@ const saveCachedOperations = () => localStorage.setItem(operationsCacheKey(), JS
 const esc = (value = "") => String(value).replace(/[&<>\"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
 // Claim the queue before legacy dashboard code has a chance to repaint it.
 window.AEGIS_OPERATIONS_HUB_ACTIVE = true;
-const statusOrder = ["Queued", "Scheduled", "Ongoing", "Complete", "Missed"];
+// "Floor" is deliberately distinct from completion. It lets the four daily
+// pillars stay alive on a hard day without falsely advancing the full mission.
+const statusOrder = ["Queued", "Scheduled", "Floor", "Ongoing", "Complete", "Missed"];
 const LONG_RUNNING_OPERATION_DAYS = 3;
 const priorityFor = (category) => category === "Recovery" || category === "Trading" ? "High" : "Medium";
 const operationCategories = new Set(["Recovery", "Trading", "Business", "Self Mastery", "Life Admin"]);
+function pillarFloor(operation) {
+  const title = String(operation?.title || "").trim().toLowerCase();
+  if (title === "conquer the morning") return "Water, then two minutes outside or by a window.";
+  if (/^gym\s*(?:-|–|—)/.test(title)) return "Put on gym clothes and move for 10 minutes. Do not make up missed work.";
+  if (title === "read one chapter") return "Read one page with notifications away.";
+  if (title === "journal") return "Write one honest sentence: how you feel and the next small action.";
+  return "";
+}
+function isPillarOperation(operation) { return Boolean(pillarFloor(operation)); }
+function statusLabel(status) { return status === "Floor" ? "FLOOR DONE" : status; }
 const canonicalOperationCategory = (value) => {
   const category = String(value || "").trim().toLowerCase();
   if (category === "mind" || category === "body" || category === "mastery" || category === "self mastery") return "Self Mastery";
@@ -433,7 +445,7 @@ const gymOperationForDay = (operationDay = operatingDayKey(), records = operatio
     scheduled_date: operationDay,
     brief: isRest
       ? "Protect recovery: light mobility only if it feels good, hydrate, sleep on time, and do not turn rest into a missed plan."
-      : `Complete the ${split} session selected in Self Mastery. Log every exercise with weight, reps, and sets so AEGIS can evaluate progressive improvement.`,
+      : `Full mission: complete the ${split} session selected in Self Mastery and log every exercise with weight, reps, and sets.\nFloor done: put on gym clothes and move for 10 minutes. Do not make up missed work.\nA floor keeps contact with your body; it does not replace the full training session.`,
   };
 };
 const gymOperationForToday = () => gymOperationForDay(operatingDayKey(), operations);
@@ -861,12 +873,12 @@ async function markExpiredOperationsMissed() {
     if (scheduleMode(operation) !== "one_time" || operation.status_override) return false;
     const date = dateOnly(operation.scheduled_date || operation.operation_date);
     const status = String(operation.status || "").toLowerCase();
-    return Boolean(date && date < today && !operation.completed && status !== "complete" && status !== "ongoing" && status !== "missed");
+    return Boolean(date && date < today && !operation.completed && status !== "complete" && status !== "ongoing" && status !== "floor" && status !== "missed");
   });
   const changedOccurrences = operationOccurrences.filter((occurrence) => {
     const date = dateOnly(occurrence.occurrence_date);
     const status = String(occurrence.status || "").toLowerCase();
-    return Boolean(date && date < today && !occurrence.status_override && !occurrence.completed && status !== "complete" && status !== "ongoing" && status !== "missed");
+    return Boolean(date && date < today && !occurrence.status_override && !occurrence.completed && status !== "complete" && status !== "ongoing" && status !== "floor" && status !== "missed");
   });
   if (!changedOperations.length && !changedOccurrences.length) return false;
 
@@ -1092,7 +1104,9 @@ function displayStatus(operation, day = operatingDayKey()) {
 function statusOptionsFor(operation, day = operatingDayKey()) {
   const operationDay = dateOnly(operation?._occurrence?.occurrence_date || operation?.scheduled_date || operation?.operation_date);
   const isHistorical = operationDay && operatingDayKey() && operationDay < operatingDayKey();
-  if (isDayOfOperation(operation, day) && !isHistorical) return ["Queued", "Ongoing", "Complete"];
+  if (isDayOfOperation(operation, day) && !isHistorical) {
+    return isPillarOperation(operation) ? ["Queued", "Floor", "Ongoing", "Complete"] : ["Queued", "Ongoing", "Complete"];
+  }
   return statusOrder;
 }
 
@@ -1101,10 +1115,13 @@ function statusControlMarkup(operation, day = operatingDayKey(), key = operation
   const gateExpired = gate?.state === "expired";
   const status = gateExpired ? "Missed" : displayStatus(operation, day);
   const options = gateExpired ? ["Missed", "Complete"] : statusOptionsFor(operation, day);
+  const floorNote = isPillarOperation(operation)
+    ? "Floor done keeps contact with this pillar. It does not replace full mission completion."
+    : "";
   const gateTitle = gateExpired
     ? "This morning window expired. Choose Complete to correct the record, or leave it Missed."
-    : "Choose an operation status";
-  return `<select class="operation-status ${status.toLowerCase()}${gateExpired ? " morning-gated" : ""}" data-hub-set-status="${esc(key)}" data-hub-status-day="${esc(day)}" aria-label="Status for ${esc(operation.title)}" title="${esc(gateTitle)}">${options.map((option) => `<option value="${option}"${option === status ? " selected" : ""}>${option}</option>`).join("")}</select>`;
+    : floorNote || "Choose an operation status";
+  return `<select class="operation-status ${status.toLowerCase()}${gateExpired ? " morning-gated" : ""}" data-hub-set-status="${esc(key)}" data-hub-status-day="${esc(day)}" aria-label="Status for ${esc(operation.title)}" title="${esc(gateTitle)}">${options.map((option) => `<option value="${option}"${option === status ? " selected" : ""}>${statusLabel(option)}</option>`).join("")}</select>`;
 }
 
 function calendarStatusMarkup(operation, day) {
@@ -1162,6 +1179,12 @@ function checklistFor(operation) {
     "Mark complete only once the focus has been deliberately scheduled or started.",
   ];
   const supplied = String(operation.brief || operation.notes || "").trim();
+  const floor = pillarFloor(operation);
+  if (floor && supplied && !/floor done:/i.test(supplied)) return [
+    supplied,
+    `Floor done: ${floor}`,
+    "A floor keeps contact with this pillar; it does not replace the full mission or create catch-up work.",
+  ];
   if (supplied) return supplied.split(/\n+/).map((item) => item.replace(/^[-•\s]+/, "").trim()).filter(Boolean);
   const name = String(operation.title || "").toLowerCase();
   if (/acl|rehab|physical therapy|pt session|orthopedic/.test(name)) return [
@@ -1536,6 +1559,7 @@ function queueFallback() {
 function morningGate(operation) {
   if (String(operation?.title || "").trim().toLowerCase() !== "conquer the morning") return null;
   if (normalizedStatus(operation) === "Complete") return { state: "complete" };
+  if (normalizedStatus(operation) === "Floor") return { state: "floor" };
   const operationDay = dateOnly(operation?.scheduled_date || operation?.operation_date);
   const priorDay = shiftDayKey(operationDay, -1);
   const bedtimeAt = bedtimeForDay(priorDay);
@@ -1589,8 +1613,12 @@ function gymRolloverControlMarkup(operation, activeDay = operatingDayKey()) {
 }
 
 function operationTitleControlMarkup(operation, detailKey, gateNote = "") {
+  const floor = pillarFloor(operation);
   return `<div class="hub-operation-cell">
-    <button type="button" class="hub-operation-title" data-hub-detail="${esc(detailKey)}">${esc(operationDisplayTitle(operation))}${gateNote}</button>
+    <div class="hub-operation-copy">
+      <button type="button" class="hub-operation-title" data-hub-detail="${esc(detailKey)}">${esc(operationDisplayTitle(operation))}${gateNote}</button>
+      ${floor ? `<small class="pillar-floor-note"><b>FLOOR:</b> ${esc(floor)}</small>` : ""}
+    </div>
     ${gymRolloverControlMarkup(operation)}
   </div>`;
 }
@@ -1630,9 +1658,12 @@ function renderQueue() {
     const operationMeter = $("#operation-meter");
     const operationCaption = $("#operation-caption");
     const completedToday = active.today.filter((operation) => normalizedStatus(operation) === "Complete").length;
+    const floorToday = active.today.filter((operation) => normalizedStatus(operation) === "Floor").length;
     if (operationCount) operationCount.innerHTML = `${completedToday}<span>/${active.today.length}</span>`;
     if (operationMeter) operationMeter.style.width = `${active.today.length ? (completedToday / active.today.length) * 100 : 0}%`;
-    if (operationCaption) operationCaption.textContent = active.today.length ? `${active.today.length} operations today` : "No operations today";
+    if (operationCaption) operationCaption.textContent = active.today.length
+      ? `${completedToday} full${floorToday ? ` · ${floorToday} floor contact${floorToday === 1 ? "" : "s"}` : ""} · no catch-up`
+      : "No operations today";
     const rows = (items, dayOf = false) => items.map((operation) => {
       const status = dayOf ? displayStatus(operation) : normalizedStatus(operation);
       const gate = morningGate(operation);
@@ -1640,7 +1671,7 @@ function renderQueue() {
       const scheduled = dateOnly(operation.scheduled_date);
       const time = operation.scheduled_time ? ` · ${String(operation.scheduled_time).slice(0, 5)}` : "";
       const timing = scheduleLabel(operation, operatingDayKey());
-      const doneClass = status === "Complete" ? " done operation-complete" : "";
+      const doneClass = status === "Complete" ? " done operation-complete" : status === "Floor" ? " operation-floor-done" : "";
       const focusClass = isTomorrowFocusOperation(operation) ? " operation-tomorrow-focus" : "";
       const gateExpired = gate?.state === "expired";
       const gateNote = gateExpired
@@ -1661,7 +1692,9 @@ function renderQueue() {
         <b class="${priorityClass(priority)}">${esc(priority)}</b>
       </article>`;
     }).join("");
+    const hasPillars = active.today.some(isPillarOperation);
     const markup = `
+      ${hasPillars ? '<div class="rebuild-cue"><strong>REBUILD PROTOCOL</strong><span>On a hard day, use FLOOR DONE to keep contact with a pillar. It is honest progress, not a replacement for the full mission. No catch-up.</span></div>' : ""}
       <div class="operation-table-head operation-table-v2"><span>STATUS</span><span>OPERATION</span><span>SCHEDULE</span><span>CATEGORY</span><span>PRIORITY</span></div>
       ${active.today.length ? rows(active.today, true) : '<p class="empty-operations">No operations scheduled for today.</p>'}
       <p class="operations-upcoming-label">UPCOMING / NEXT 14 DAYS</p>
@@ -2223,6 +2256,13 @@ async function setOperationStatus(key, requestedStatus, selectedDay = operatingD
   if (!operation) return;
   const next = String(requestedStatus || "").trim();
   if (!statusOrder.includes(next)) return;
+  if (next === "Floor" && !isPillarOperation(operation)) return;
+  if (next === "Floor" && dateOnly(selectedDay) < operatingDayKey()) {
+    window.alert("Floor done is for showing up today. Leave the past honest; take the next floor action now instead of making it up.");
+    renderQueue();
+    renderCalendar();
+    return;
+  }
   const gate = morningGate(operation);
   if (gate?.state === "expired" && !["Missed", "Complete"].includes(next)) {
     renderQueue();
@@ -2468,9 +2508,9 @@ async function ensureTodayOperationsForDay(records = [], activeDay = operatingDa
   records = hideClosedMarketPreMarket(records, activeDay);
   const daily = [
     ["Review charts and document one lesson", "Trading", "Review one relevant chart or completed trade, capture one process lesson, and file it in Detective or Self Mastery."],
-    ["Conquer the morning", "Self Mastery", "Begin the day with one deliberate first action, protect the first block from avoidable distraction, and execute the morning standard before reactive work."],
-    ["Read one chapter", "Self Mastery", readingBrief()],
-    ["Journal", "Self Mastery", "Write the facts, name what is within your control, and record one lesson or next right action."],
+    ["Conquer the morning", "Self Mastery", "Full mission: begin with one deliberate first action and protect the first block from avoidable distraction.\nFloor done: water, then two minutes outside or by a window.\nA floor keeps the habit alive; it does not replace the full mission. No catch-up tomorrow."],
+    ["Read one chapter", "Self Mastery", `${readingBrief()}\nFloor done: read one page with notifications away.\nA floor keeps the habit alive; it does not add a full chapter.`],
+    ["Journal", "Self Mastery", "Full mission: write the facts, name what is within your control, and record one lesson or next right action.\nFloor done: one honest sentence—how you feel and the next small action.\nA floor keeps the habit alive; it does not replace the full journal."],
     ["Today's focus", "Self Mastery", "Review the prior evening debrief's Today's focus directive, make it the first meaningful block, and mark complete once it is scheduled or started."],
     ["Complete evening debrief", "Self Mastery", "Close the operating day: review what happened, record the lesson, and set tomorrow's focus."],
   ].map(([title, category, brief]) => ({ title, category, brief, priority: title === "Today's focus" ? "High" : priorityFor(category), status: "Queued", completed: false, is_daily: true, operation_date: activeDay, scheduled_date: activeDay, metric_key: title === "Read one chapter" ? "chapters_read" : title === "Journal" ? "mastery.entry" : null }));
