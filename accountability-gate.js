@@ -356,7 +356,10 @@ async function loadGate(session) {
     // leave duplicate open rows; resolve them as one breach occurrence rather
     // than making a later acknowledgment reopen a sibling row.
     supabase.from("accountability_protocols").select("id,severity,trigger_type,trigger_date,execution_rate,summary,status").eq("user_id", activeUserId).eq("status", "open").order("created_at", { ascending: false }).limit(30),
-    supabase.from("accountability_protocols").select("id,trigger_type,trigger_date,status,make_up_operation_id").eq("user_id", activeUserId).gte("trigger_date", shiftDay(dayKey(), -30)).order("created_at", { ascending: false }).limit(30),
+    // An old breach can be acknowledged long after its trigger date. Look up
+    // recent acknowledgments, not recent triggers, so old duplicate open rows
+    // cannot hide the acceptance that already resolved their occurrence.
+    supabase.from("accountability_protocols").select("id,trigger_type,trigger_date,status,make_up_operation_id").eq("user_id", activeUserId).in("status", ["acknowledged", "completed"]).order("acknowledged_at", { ascending: false }).limit(30),
     supabase.from("operations").select("id,title,brief,category,metric_key,scheduled_date,scheduled_end_date,operation_date,schedule_mode,is_daily,completed,completed_on,status,created_at").eq("user_id", activeUserId).or(`scheduled_date.gte.${shiftDay(dayKey(), -10)},schedule_mode.in.(daily,weekly,recurring)`).limit(250),
     supabase.from("operation_occurrences").select("id,operation_id,occurrence_date,completed,completed_on,status").eq("user_id", activeUserId).gte("occurrence_date", shiftDay(dayKey(), -10)).lt("occurrence_date", dayKey()),
     supabase.from("xp_campaigns").select("started_at").eq("user_id", activeUserId).maybeSingle(),
