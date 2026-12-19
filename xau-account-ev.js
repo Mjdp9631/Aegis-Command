@@ -1,13 +1,17 @@
-// Scenario analysis only. Uses an empirical distribution of journal returns.
-export function runXauModel(cfg, returns, n = 5000, random = Math.random) {
+import { simulateScenarios } from './xau-probability-ui.js?v=1';
+// Scenario analysis only. Probability-mode outcomes are hypothetical.
+export function runXauModel(cfg, returns, n = 5000, random = Math.random, capture = 0) {
   let pass = 0, evalFail = 0, evalOpen = 0, paid = 0, fundFail = 0, fundOpen = 0;
-  let payoutTotal = 0;
-  function stage(target, loss, dailyLimit, dailyAction, days, minDays, risk, mode, trailCap, consistency, consistencyAction, priorProfit, priorBest) {
+  let payoutTotal = 0; const paths = [];
+  function stage(target, loss, dailyLimit, dailyAction, days, minDays, risk, mode, trailCap, consistency, consistencyAction, priorProfit, priorBest, trace) {
     let balance = 0, peak = 0, bestDay = priorBest;
+    if (trace) trace.push(0);
     for (let day = 1; day <= days; day++) {
-      const sample = returns[Math.floor(random() * returns.length)];
-      const pnl = sample / cfg.historicalRisk * risk - cfg.tradeCost;
+      const pnl = cfg.probabilityMode
+        ? (random() < cfg.winProbability ? cfg.rewardRatio * risk : -risk) - cfg.tradeCost
+        : returns[Math.floor(random() * returns.length)] / cfg.historicalRisk * risk - cfg.tradeCost;
       balance += pnl;
+      if (trace) trace.push(balance);
       const movingFloor = peak - loss;
       const floor = mode === 'eod' ? Math.max(-loss, trailCap == null ? movingFloor : Math.min(movingFloor, trailCap)) : -loss;
       if (balance <= floor || (dailyLimit > 0 && pnl <= -dailyLimit && dailyAction === 'breach')) return "failed";
@@ -23,17 +27,20 @@ export function runXauModel(cfg, returns, n = 5000, random = Math.random) {
     return "open";
   }
   for (let i = 0; i < n; i++) {
-    const ev = cfg.stage === "funded" ? "success" : stage(cfg.evalTarget, cfg.evalLoss, cfg.evalDaily, cfg.evalDailyAction, cfg.evalDays, cfg.evalMinDays, cfg.evalRisk, cfg.evalTrail, cfg.evalTrailCap, cfg.evalConsistency, cfg.evalConsistencyAction, cfg.evalPriorProfit, cfg.evalPriorBest);
+    const record = i < capture ? { evaluation: [], funded: [], evaluationState: null, fundedState: null } : null;
+    const ev = cfg.stage === "funded" ? "success" : stage(cfg.evalTarget, cfg.evalLoss, cfg.evalDaily, cfg.evalDailyAction, cfg.evalDays, cfg.evalMinDays, cfg.evalRisk, cfg.evalTrail, cfg.evalTrailCap, cfg.evalConsistency, cfg.evalConsistencyAction, cfg.evalPriorProfit, cfg.evalPriorBest, record?.evaluation);
+    if (record) { record.evaluationState = cfg.stage === 'funded' ? null : ev; paths.push(record); }
     if (ev === "failed") { evalFail++; continue; }
     if (ev === "open") { evalOpen++; continue; }
     pass++;
-    const funded = stage(cfg.payoutTarget, cfg.fundLoss, cfg.fundDaily, cfg.fundDailyAction, cfg.fundDays, cfg.fundMinDays, cfg.fundRisk, cfg.fundTrail, cfg.fundTrailCap, cfg.fundConsistency, cfg.fundConsistencyAction, cfg.stage === 'funded' ? cfg.fundPriorProfit : 0, cfg.stage === 'funded' ? cfg.fundPriorBest : 0);
+    const funded = stage(cfg.payoutTarget, cfg.fundLoss, cfg.fundDaily, cfg.fundDailyAction, cfg.fundDays, cfg.fundMinDays, cfg.fundRisk, cfg.fundTrail, cfg.fundTrailCap, cfg.fundConsistency, cfg.fundConsistencyAction, cfg.stage === 'funded' ? cfg.fundPriorProfit : 0, cfg.stage === 'funded' ? cfg.fundPriorBest : 0, record?.funded);
+    if (record) record.fundedState = funded;
     if (funded === "failed") fundFail++;
     else if (funded === "open") fundOpen++;
     else { paid++; payoutTotal += Math.min(cfg.payoutGross, cfg.payoutCap || Infinity) * cfg.split / 100; }
   }
   const evalFees = cfg.stage === "funded" ? 0 : cfg.evalFee * n + cfg.activationFee * pass;
-  return { n, pass, evalFail, evalOpen, paid, fundFail, fundOpen, net: (payoutTotal - evalFees) / n };
+  return { n, pass, evalFail, evalOpen, paid, fundFail, fundOpen, net: (payoutTotal - evalFees) / n, paths };
 }
 
 export function mountXauAccountEV(getData) {
@@ -68,12 +75,13 @@ export function mountXauAccountEV(getData) {
   const compare = pick('[data-xau-compare]'), comparison = pick('[data-xau-comparison]');
   const disclaimer = section.lastElementChild;
   const layout = document.createElement('div');
-  layout.innerHTML = `<header class="xev-header"><div><p class="xev-kicker">XAUUSD / ACCOUNT INTELLIGENCE</p><h3>Prop firm EV</h3><p>Compare fixed risk against your account rules and journal results.</p></div><span class="xev-badge">5 COPIED ACCOUNTS</span></header><div class="xev-summary" data-summary></div><div class="xev-grid" data-basic></div><div class="xev-stage-head" data-eval-heading><strong>Evaluation</strong><small>Enter this firm's remaining target and loss limit.</small></div><div class="xev-grid" data-eval></div><div class="xev-stage-head"><strong>Funded &amp; payout</strong><small>Enter the payout and loss limits for the funded stage.</small></div><div class="xev-grid" data-funded></div><details class="xev-details" data-advanced><summary>Advanced rules &amp; backtesting</summary><p>Review these assumptions before calculating. Settings save in this browser only.</p><div class="xev-grid" data-extra></div></details><div class="xev-actions" data-actions></div><div class="xev-output" data-output></div>`;
+  layout.innerHTML = `<header class="xev-header"><div><p class="xev-kicker">XAUUSD / ACCOUNT INTELLIGENCE</p><h3>Prop firm EV</h3><p>Compare hypothetical outcomes against your account rules.</p></div><span class="xev-badge">5 COPIED ACCOUNTS</span></header><div class="xev-summary" data-summary></div><div class="xev-grid" data-basic></div><div class="xev-stage-head" data-eval-heading><strong>Evaluation</strong><small>Enter this firm's remaining target and loss limit.</small></div><div class="xev-grid" data-eval></div><div class="xev-stage-head"><strong>Funded &amp; payout</strong><small>Enter the payout and loss limits for the funded stage.</small></div><div class="xev-grid" data-funded></div><details class="xev-details" data-advanced><summary>Advanced rules &amp; risk ranges</summary><p>Review these assumptions before calculating. Settings save in this browser only.</p><div class="xev-grid" data-extra></div></details><div class="xev-actions" data-actions></div><div class="xev-output" data-output></div>`;
   const basic = layout.querySelector('[data-basic]'), evaluation = layout.querySelector('[data-eval]'), funded = layout.querySelector('[data-funded]'), extra = layout.querySelector('[data-extra]');
-  ['account','stage','historicalRisk'].forEach(name => basic.append(fieldLabel(name)));
+  ['account','stage'].forEach(name => basic.append(fieldLabel(name)));
   ['evalTarget','evalLoss','evalTrail','evalDaily','evalDailyAction','evalConsistency','evalConsistencyAction'].forEach(name => evaluation.append(fieldLabel(name)));
   ['payoutTarget','payoutGross','fundLoss','fundTrail','fundDaily','fundDailyAction','fundConsistency','fundConsistencyAction','split'].forEach(name => funded.append(fieldLabel(name)));
-  ['sampleSource','backtest','evalRisk','evalRiskMax','evalRiskStep','fundRisk','fundRiskMax','fundRiskStep','evalTrailCap','evalPriorProfit','evalPriorBest','evalMinDays','evalDays','evalFee','activationFee','fundTrailCap','fundPriorProfit','fundPriorBest','fundMinDays','fundDays','payoutCap','tradeCost','ounces','stopDistance','lotStep'].forEach(name => extra.append(fieldLabel(name)));
+  ['sampleSource','backtest','historicalRisk','evalRisk','evalRiskMax','evalRiskStep','fundRisk','fundRiskMax','fundRiskStep','evalTrailCap','evalPriorProfit','evalPriorBest','evalMinDays','evalDays','evalFee','activationFee','fundTrailCap','fundPriorProfit','fundPriorBest','fundMinDays','fundDays','payoutCap','tradeCost','ounces','stopDistance','lotStep'].forEach(name => extra.append(fieldLabel(name)));
+  fieldLabel('historicalRisk').querySelector('input').required = false;
   ['ounces','stopDistance','lotStep'].forEach(name => { fieldLabel(name).querySelector('input').required = false; });
   fieldLabel('evalRisk').firstChild.textContent = 'Evaluation risk from ($) ';
   fieldLabel('evalRiskMax').firstChild.textContent = 'Evaluation risk to ($) ';
@@ -82,13 +90,13 @@ export function mountXauAccountEV(getData) {
   fieldLabel('fundRiskMax').firstChild.textContent = 'Funded risk to ($) ';
   fieldLabel('fundRiskStep').firstChild.textContent = 'Funded risk step ($) ';
   fieldLabel('fundMinDays').firstChild.textContent = 'Additional funded trading days needed ';
-  const warning = document.createElement('p'); warning.textContent = 'Verify each stage’s rules and fees. Defaults assume static drawdown, one trading day minimum, no consistency rule and no fees. Intraday paths and some payout rules cannot be inferred from closed journal results.'; layout.querySelector('[data-advanced]').before(warning);
+  const warning = document.createElement('p'); warning.textContent = 'The model tests hypothetical win rates from 30%–70% and reward ratios from 0.5R–3R. Each row is conditional: no simulation can establish which win rate your strategy actually achieves. Verify the firm rules and fees in Advanced before using a result.'; layout.querySelector('[data-advanced]').before(warning);
   layout.querySelector('[data-summary]').append(accountDetail, summary);
-  run.textContent = 'Calculate one risk'; compare.textContent = 'Calculate EV & compare risk';
+  run.textContent = 'Calculate one risk'; run.hidden = true; compare.textContent = 'Simulate probability scenarios';
   layout.querySelector('[data-actions]').append(compare);
   layout.querySelector('[data-advanced]').append(run);
   layout.querySelector('[data-output]').append(comparison,results);
-  disclaimer.className = 'xev-disclaimer'; layout.querySelector('[data-advanced]').append(disclaimer);
+  disclaimer.className = 'xev-disclaimer'; disclaimer.textContent = 'Each scenario assumes independent trades with a fixed win probability, one trade per day, wins of the stated reward multiple and losses of 1R, less trade costs. Consistency is the best day divided by total profit at eligibility. End-of-day trailing uses closed daily balances; intraday trailing is unsupported. Other firm-specific rules, intratrade price movement, slippage, recurring fees, resets, payout denials and later payouts are excluded. Unresolved paths are assigned zero future payout; their eventual outcome is unknown. Five copied accounts share the same path. Results are simulations, not evidence of an achievable win rate.'; layout.querySelector('[data-advanced]').append(disclaimer);
   section.replaceChildren(layout);
   host.replaceChildren(section);
   host.classList.add('xev-shell'); section.classList.add('xev');
@@ -116,17 +124,8 @@ export function mountXauAccountEV(getData) {
   function refresh() {
     const d = getData(), select = section.querySelector('[name="account"]'), previous = select.value;
     select.replaceChildren(new Option('Choose account', '')); d.accounts.filter(a => a.account_type === 'Prop Firm').forEach(a => select.add(new Option(a.account_name, a.id))); select.value = previous;
-    const x = d.trades.filter(t => /^(?:XAU\/?USD|GOLD)(?:[.\-_][A-Z0-9]+)?$/i.test(String(t.pair || '').trim()) && String(t.trade_status || '').toLowerCase() !== 'open' && !['theoretical','forwardtest','backtest','backtesting','hindsight'].includes(String(t.account || '').trim().toLowerCase()) && t.pnl_percent != null && t.pnl_percent !== '' && Number.isFinite(Number(t.pnl_percent)));
-    section.querySelector('[data-xau-summary]').textContent = `${x.length} closed, non-practice XAUUSD/GOLD journal rows with recorded P&L percentages available; review data quality before relying on this sample.`;
-    return x;
-  }
-  function getSample(rows) {
-    const source = section.querySelector('[name="sampleSource"]').value;
-    const text = section.querySelector('[name="backtest"]').value.trim();
-    const lines = text ? text.split(/\r?\n/).map(v => v.trim()).filter(Boolean) : [];
-    if (source !== 'journal' && lines.some(v => !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(v) || !Number.isFinite(Number(v)))) return null;
-    const manual = lines.map(Number), journal = rows.map(t => Number(t.pnl_percent));
-    return source === 'manual' ? manual : source === 'combined' ? journal.concat(manual) : journal;
+    section.querySelector('[data-xau-summary]').textContent = 'Hypothetical scenarios only. Journal trades are not used.';
+    return [];
   }
   const select = section.querySelector('[name="account"]');
   const syncVisibility = () => {
@@ -145,7 +144,7 @@ export function mountXauAccountEV(getData) {
       const needPrior = !inactive && cons > 0 && (prefix === 'eval' || isFunded);
       for (const suffix of ['PriorProfit','PriorBest']) { const prior = section.querySelector(`[name="${prefix}${suffix}"]`); prior.required = needPrior; fieldLabel(`${prefix}${suffix}`).hidden = !needPrior; }
     });
-    fieldLabel('backtest').hidden = section.querySelector('[name="sampleSource"]').value === 'journal';
+    ['sampleSource','backtest','historicalRisk'].forEach(name => { fieldLabel(name).hidden = true; });
   };
   section.querySelector('[name="stage"]').addEventListener('change', syncVisibility);
   section.querySelector('[name="sampleSource"]').addEventListener('change', syncVisibility);
@@ -194,45 +193,21 @@ export function mountXauAccountEV(getData) {
       syncVisibility();
     });
   }
-  section.querySelector('[data-xau-run]').addEventListener('click', () => {
-    const out = section.querySelector('[data-xau-results]'); const rows = refresh(), sample = getSample(rows);
+  compare.addEventListener('click', () => {
+    const out = comparison, stage = section.querySelector('[name="stage"]').value;
+    refresh(); seedRiskGrid();
     if (!select.value) { out.textContent = 'Choose an existing prop account first.'; return; }
-    const stage = section.querySelector('[name="stage"]').value;
-    const applicable = fields.filter(f => !['evalRiskMax','evalRiskStep','fundRiskMax','fundRiskStep'].includes(f.name) && (stage !== 'funded' || !f.name.startsWith('eval')));
-    if (!validateFields(applicable)) return;
-    if (!sample || !sample.length) { out.textContent = 'Add valid return percentages for the selected sample, one number per line.'; return; }
-    const value = name => Number(section.querySelector(`[name="${name}"]`).value);
-    const cfg = Object.fromEntries(fields.filter(f => f.name !== 'account').map(f => [f.name, f.tagName === 'SELECT' ? f.value : (f.name.endsWith('TrailCap') && f.value === '' ? null : Number(f.value))]));
-    if ((stage !== 'funded' && cfg.evalTrail === 'intraday') || cfg.fundTrail === 'intraday') { out.textContent = 'Cannot calculate: closed-trade P&L has no intratrade high/low path, so intraday trailing drawdown cannot be modeled reliably.'; return; }
-    if ((stage !== 'funded' && cfg.evalTrail === 'eod' && cfg.evalTrailCap != null && cfg.evalTrailCap < -cfg.evalLoss) || (cfg.fundTrail === 'eod' && cfg.fundTrailCap != null && cfg.fundTrailCap < -cfg.fundLoss)) { out.textContent = 'A trailing floor cap cannot be below the starting loss floor.'; return; }
-    if ((stage !== 'funded' && cfg.evalMinDays > cfg.evalDays) || cfg.fundMinDays > cfg.fundDays) { out.textContent = 'Minimum days cannot exceed the simulated horizon.'; return; }
-    const result = runXauModel(cfg, sample);
-    const lots = cfg.stopDistance > 0 && cfg.ounces > 0 && cfg.lotStep > 0 ? Math.floor((cfg.stage === 'funded' ? cfg.fundRisk : cfg.evalRisk) / (cfg.stopDistance * cfg.ounces) / cfg.lotStep + 1e-10) * cfg.lotStep : null;
-    const percent = n => `${(n / result.n * 100).toFixed(1)}%`;
-    const p1 = document.createElement('p'); p1.textContent = `${result.n.toLocaleString()} paths from ${sample.length} selected returns. ${stage === 'funded' ? 'Already funded: ' : `Evaluation passed ${percent(result.pass)}, failed ${percent(result.evalFail)}, unresolved ${percent(result.evalOpen)}. `}Reached modeled payout ${percent(result.paid)}; funded failure ${percent(result.fundFail)}; funded unresolved ${percent(result.fundOpen)} (all percentages per starting attempt).`;
-    const p2 = document.createElement('p'); p2.textContent = `Illustrative net per starting attempt: $${result.net.toFixed(2)} per account, $${(result.net * 5).toFixed(2)} for five identical copied accounts. This excludes unmodeled costs and treats unresolved paths as $0; it is not a final EV.`;
-    const p3 = document.createElement('p'); p3.textContent = lots == null ? 'For an illustrative XAUUSD lot size, enter your firm’s contract size, stop distance and lot increment in Advanced rules.' : `At the entered stop distance, the risk budget corresponds to at most ${Number(lots.toFixed(6))} lots before spread, commission and slippage. Confirm minimum size, step and symbol specification with your firm.`;
-    out.replaceChildren(p1,p2,p3);
-  });
-  section.querySelector('[data-xau-compare]').addEventListener('click', () => {
-    const out = section.querySelector('[data-xau-comparison]'), rows = refresh(), sample = getSample(rows), stage = section.querySelector('[name="stage"]').value;
-    seedRiskGrid();
-    const required = fields.filter(f => !['evalRiskMax','evalRiskStep','fundRiskMax','fundRiskStep'].includes(f.name) && (stage !== 'funded' || !f.name.startsWith('eval')));
-    if (!select.value || !sample || !sample.length) { out.textContent = 'Choose an account and supply valid returns for the selected sample.'; return; }
+    const ignored = ['sampleSource','backtest','historicalRisk','evalRiskMax','evalRiskStep','fundRiskMax','fundRiskStep'];
+    const required = fields.filter(f => !ignored.includes(f.name) && (stage !== 'funded' || !f.name.startsWith('eval')));
     if (!validateFields(required)) return;
     const cfg = Object.fromEntries(fields.filter(f => f.name !== 'account').map(f => [f.name, f.tagName === 'SELECT' ? f.value : (f.name.endsWith('TrailCap') && f.value === '' ? null : Number(f.value))]));
-    if ((stage !== 'funded' && cfg.evalTrail === 'intraday') || cfg.fundTrail === 'intraday') { out.textContent = 'Cannot compare: closed-trade P&L has no intratrade high/low path, so intraday trailing drawdown cannot be modeled reliably.'; return; }
+    if ((stage !== 'funded' && cfg.evalTrail === 'intraday') || cfg.fundTrail === 'intraday') { out.textContent = 'Intraday trailing cannot be modeled without intratrade price paths.'; return; }
     if ((stage !== 'funded' && cfg.evalTrail === 'eod' && cfg.evalTrailCap != null && cfg.evalTrailCap < -cfg.evalLoss) || (cfg.fundTrail === 'eod' && cfg.fundTrailCap != null && cfg.fundTrailCap < -cfg.fundLoss)) { out.textContent = 'A trailing floor cap cannot be below the starting loss floor.'; return; }
     if (cfg.fundMinDays > cfg.fundDays || (stage !== 'funded' && cfg.evalMinDays > cfg.evalDays)) { out.textContent = 'Minimum days cannot exceed the simulation horizon.'; return; }
-    function grid(start, end, step) { if (!(start > 0 && end >= start && step > 0)) return []; const size = Math.floor((end - start) / step + 1e-9) + 1; if (size > 16) return []; return Array.from({length:size}, (_,i) => start+i*step); }
+    function grid(start, end, step) { if (!(start > 0 && end >= start && step > 0)) return []; const size = Math.floor((end - start) / step + 1e-9) + 1; return size > 16 ? [] : Array.from({length:size}, (_,i) => start+i*step); }
     const evals = stage === 'funded' ? [0] : grid(cfg.evalRisk, cfg.evalRiskMax, cfg.evalRiskStep), funds = grid(cfg.fundRisk, cfg.fundRiskMax, cfg.fundRiskStep);
-    if (!evals.length || !funds.length || evals.length * funds.length > 36 || evals.length * funds.length * 1000 * (cfg.fundDays + (stage === 'funded' ? 0 : cfg.evalDays)) > 12000000) { out.textContent = 'Enter valid upper bounds and positive steps; use at most 36 combinations and shorten the horizons if needed.'; return; }
-    const results = [];
-    evals.forEach(e => funds.forEach(f => { const r = runXauModel({...cfg, evalRisk:e, fundRisk:f}, sample, 1000); results.push({e,f,...r}); }));
-    results.sort((a,b) => b.net-a.net);
-    const intro = document.createElement('p'); intro.textContent = `Top modeled results among ${results.length} combinations, 1,000 paths each. ${stage === 'funded' ? '' : `Evaluation risk tested: $${evals[0].toFixed(2)}–$${evals[evals.length-1].toFixed(2)}. `}Funded risk tested: $${funds[0].toFixed(2)}–$${funds[funds.length-1].toFixed(2)}. Adjust ranges in Advanced. Assumptions and sampling can change the order; unresolved paths count as zero. This is not a recommendation.`;
-    const list = document.createElement('ol'); results.slice(0,5).forEach(r => { const item = document.createElement('li'); item.textContent = `${stage === 'funded' ? '' : `Evaluation $${r.e.toFixed(2)} · `}Funded $${r.f.toFixed(2)} · modeled net $${r.net.toFixed(2)} per attempt · payout ${(100*r.paid/r.n).toFixed(1)}% · breach ${(100*(r.evalFail+r.fundFail)/r.n).toFixed(1)}% · unresolved ${(100*(r.evalOpen+r.fundOpen)/r.n).toFixed(1)}%`; list.append(item); });
-    out.replaceChildren(intro,list);
+    if (!evals.length || !funds.length || evals.length * funds.length > 36 || evals.length * funds.length * 25 * 300 * (cfg.fundDays + (stage === 'funded' ? 0 : cfg.evalDays)) > 50000000) { out.textContent = 'Use valid risk ranges with at most 36 combinations and shorten the simulated horizons if needed.'; return; }
+    simulateScenarios({cfg, evals, funds, out, button:compare, model:runXauModel}).catch(() => { out.textContent = 'The simulation could not finish. Check the inputs and try again.'; });
   });
   refresh();
 }
