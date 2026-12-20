@@ -21,16 +21,18 @@ export async function simulateScenarios({cfg, evals, funds, out, button, model})
       scenarios.push({p,reward,...best,result});
     }
     const intro = document.createElement('p');
-    intro.textContent = `Tested 25 hypothetical combinations: 30%, 40%, 50%, 60%, 70% win rates and 0.5R, 1R, 1.5R, 2R, 3R targets. Each tested ${evals.length * funds.length} risk combinations using 300 paths, then reevaluated the selected risk using 3,000 fresh paths. ${stage === 'funded' ? '' : `Evaluation risk range: ${money(evals[0])}–${money(evals[evals.length-1])}. `}Funded risk range: ${money(funds[0])}–${money(funds[funds.length-1])}. Adjust the ranges and fees in Advanced; fees default to zero. Sampling noise can change which risk wins. Higher targets may have lower win rates; the calculator cannot know those rates without evidence.`;
+    intro.textContent = `Drag the sliders to test a hypothetical win rate from 0%–100% and a reward target from 0.25R–5R. The chart, payout chance, breach chance and highest-EV risk update for that combination. The table below compares 25 preset combinations. Each scenario tests ${evals.length * funds.length} risk combinations using 300 paths, then reevaluates the selected risk using 3,000 fresh paths. ${stage === 'funded' ? '' : `Evaluation risk range: ${money(evals[0])}–${money(evals[evals.length-1])}. `}Funded risk range: ${money(funds[0])}–${money(funds[funds.length-1])}. Adjust risk ranges and fees in Advanced; fees default to zero. Sampling noise can change which risk wins. Higher targets may have lower win rates; the calculator cannot know those rates without evidence.`;
     const selectors = document.createElement('div'); selectors.className = 'xev-grid';
     const pLabel = document.createElement('label'), rLabel = document.createElement('label');
-    pLabel.append('Hypothetical win rate'); rLabel.append('Reward target');
-    const pSelect = document.createElement('select'), rSelect = document.createElement('select');
-    probabilities.forEach(p => pSelect.add(new Option(`${p*100}%`, String(p))));
-    rewards.forEach(r => rSelect.add(new Option(`1:${r}`, String(r))));
-    pSelect.value = '0.5'; rSelect.value = '1';
-    pLabel.append(pSelect); rLabel.append(rSelect); selectors.append(pLabel,rLabel);
-    const selected = document.createElement('div'), chart = document.createElement('div');
+    const pHeading = document.createElement('span'), rHeading = document.createElement('span');
+    const pSelect = document.createElement('input'), rSelect = document.createElement('input');
+    Object.assign(pSelect, {type:'range', min:'0', max:'100', step:'1', value:'50'});
+    Object.assign(rSelect, {type:'range', min:'0.25', max:'5', step:'0.05', value:'1'});
+    pSelect.setAttribute('aria-label','Hypothetical win rate');
+    rSelect.setAttribute('aria-label','Reward target');
+    pSelect.style.accentColor = rSelect.style.accentColor = '#efb54f';
+    pLabel.append(pHeading,pSelect); rLabel.append(rHeading,rSelect); selectors.append(pLabel,rLabel);
+    const selected = document.createElement('div'), chart = document.createElement('div'); selected.setAttribute('aria-live','polite');
     const details = document.createElement('details'); details.className = 'xev-details';
     const summary = document.createElement('summary'); summary.textContent = 'View all 25 probability scenarios';
     const tableWrap = document.createElement('div'); tableWrap.style.overflowX = 'auto';
@@ -49,8 +51,7 @@ export async function simulateScenarios({cfg, evals, funds, out, button, model})
       records.forEach(rec => { const poly=document.createElementNS(ns,'polyline'); poly.setAttribute('points',rec[key].map((v,i)=>`${X(i)},${Y(v)}`).join(' ')); poly.setAttribute('fill','none'); poly.setAttribute('stroke',rec[stateKey] === 'success' ? '#48d597' : rec[stateKey] === 'failed' ? '#f17474' : '#aab9c8'); poly.setAttribute('stroke-opacity','.65'); poly.setAttribute('stroke-width','1.5'); svg.append(poly); });
       const axis=document.createElementNS(ns,'text'); axis.setAttribute('x',String(width/2)); axis.setAttribute('y',String(height-6)); axis.setAttribute('text-anchor','middle'); axis.setAttribute('fill','#b9cfdf'); axis.setAttribute('font-size','11'); axis.textContent=`Trading days (0–${days})`; svg.append(axis); chart.append(svg);
     }
-    function show() {
-      const s = scenarios.find(x => x.p === Number(pSelect.value) && x.reward === Number(rSelect.value)); if (!s) return;
+    function show(s) {
       const r=s.result, text=document.createElement('p');
       text.textContent = `For this hypothetical ${pct(s.p)} win rate at 1:${s.reward}, highest-EV risk found: ${stage === 'funded' ? '' : `evaluation ${money(s.e)} per trade; `}funded ${money(s.f)} per trade. Estimated net EV ${money(r.net)} per starting account (${money(r.net*5)} for five copied accounts); payout ${pct(r.paid/r.n)}; breach ${pct((r.evalFail+r.fundFail)/r.n)}; unresolved ${pct((r.evalOpen+r.fundOpen)/r.n)}. Entered fees are included; future value of unresolved paths is $0 in this estimate.`;
       selected.replaceChildren(text); chart.replaceChildren();
@@ -58,7 +59,45 @@ export async function simulateScenarios({cfg, evals, funds, out, button, model})
       if (stage !== 'funded') drawPaths(r.paths,'evaluation','evaluationState','Evaluation',cfg.evalTarget,cfg.evalLoss,cfg.evalDays,cfg.evalTrail);
       drawPaths(r.paths,'funded','fundedState','Funded',cfg.payoutTarget,cfg.fundLoss,cfg.fundDays,cfg.fundTrail);
     }
-    pSelect.addEventListener('change',show); rSelect.addEventListener('change',show);
-    out.replaceChildren(intro,selectors,selected,chart,details); show();
+    const cache = new Map(scenarios.map(s => [`${Math.round(s.p * 100)}:${s.reward.toFixed(2)}`, s]));
+    let revision = 0, timer;
+    const refreshHeadings = () => {
+      pHeading.textContent = `Hypothetical win rate: ${pSelect.value}%`;
+      rHeading.textContent = `Reward target: 1:${Number(rSelect.value).toFixed(2)}`;
+      pSelect.setAttribute('aria-valuetext', `${pSelect.value} percent`);
+      rSelect.setAttribute('aria-valuetext', `1 to ${Number(rSelect.value).toFixed(2)}`);
+    };
+    async function recalculate(id) {
+      if (id !== revision || !out.contains(selectors)) return;
+      const p = Number(pSelect.value) / 100, reward = Number(rSelect.value);
+      const key = `${pSelect.value}:${reward.toFixed(2)}`, existing = cache.get(key);
+      if (existing) { show(existing); return; }
+      let best = null;
+      for (const e of evals) {
+        for (const f of funds) {
+          const params = {...cfg, probabilityMode:true, winProbability:p, rewardRatio:reward, evalRisk:e, fundRisk:f};
+          const r = model(params, [], 300, rng(123456));
+          if (!best || r.net > best.scanNet) best = {e,f,scanNet:r.net};
+        }
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        if (id !== revision || !out.contains(selectors)) return;
+      }
+      const params = {...cfg, probabilityMode:true, winProbability:p, rewardRatio:reward, evalRisk:best.e, fundRisk:best.f};
+      const result = model(params, [], 3000, rng(987654), 40);
+      if (id !== revision || !out.contains(selectors)) return;
+      const scenario = {p,reward,...best,result};
+      if (cache.size >= 75) cache.delete(cache.keys().next().value);
+      cache.set(key,scenario); show(scenario);
+    }
+    function update() {
+      refreshHeadings();
+      const id = ++revision;
+      clearTimeout(timer);
+      selected.textContent = 'Updating modeled outcomes…'; chart.replaceChildren();
+      timer = setTimeout(() => { recalculate(id).catch(() => { if (id === revision && out.contains(selectors)) selected.textContent = 'Unable to update this scenario. Try again.'; }); }, 150);
+    }
+    pSelect.addEventListener('input',update); rSelect.addEventListener('input',update);
+    out.replaceChildren(intro,selectors,selected,chart,details);
+    refreshHeadings(); show(cache.get('50:1.00'));
   } finally { button.disabled = false; }
 }

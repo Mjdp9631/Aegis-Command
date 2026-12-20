@@ -1,4 +1,4 @@
-import { simulateScenarios } from './xau-probability-ui.js?v=1';
+import { simulateScenarios } from './xau-probability-ui.js?v=2';
 // Scenario analysis only. Probability-mode outcomes are hypothetical.
 export function runXauModel(cfg, returns, n = 5000, random = Math.random, capture = 0) {
   let pass = 0, evalFail = 0, evalOpen = 0, paid = 0, fundFail = 0, fundOpen = 0;
